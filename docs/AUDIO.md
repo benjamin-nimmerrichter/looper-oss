@@ -250,11 +250,12 @@ A track is a stack of layers, not one overdub buffer:
 - recording uses a dedicated `\ld_rec` synth spawned atomically via
   `Buffer:zero`'s completion message and freed on commit — idle tracks run zero
   `BufWr` UGens, cutting CPU and RAM bandwidth when many tracks are active
-- `\ld_rec` writes **additively** (`(existing + sigR).clip2(0.999)`) and fills
-  2–4 sample index jumps caused by BPM increases, varispeed `> 1`, or Link
-  nudges: punching out late after a wrap preserves the opening transient (such as
-  a first kick) instead of overwriting it with silence, and fast varispeed never
-  leaves metallic zero-sample holes
+- The recorder adds input to the existing sample and preserves the opening
+  transient when a punch-out crosses the loop boundary. If the write position
+  repeats within an audio block, the recorder writes to that frame once. Unused
+  writes go to a reserved buffer frame outside the loop. Jumps of two to four
+  frames fill each skipped frame by interpolating between adjacent input
+  samples.
 - press again → record layer 1 while 0 keeps playing
 - undo sets the top layer's gain to 0 (data kept, so redo is instant)
 - clear drops all gains; the next recording overwrites the buffers

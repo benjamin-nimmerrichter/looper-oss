@@ -810,7 +810,13 @@ def handle_command(raw: str) -> None:
     if op == "set":
         engine.send_message("/ld/set", [str(cmd["path"]), fnum(cmd.get("v"))])
     elif op == "act":
-        engine.send_message("/ld/act", [str(cmd.get("a", "")), inum(cmd.get("t"))])
+        action = str(cmd.get("a", ""))
+        track = cmd.get("t")
+        if action in {"press", "dub", "stop", "clear", "undo", "redo", "mark",
+                      "markBack", "bounce", "mergeLayers"}:
+            if type(track) is not int or not 0 <= track < N:
+                return
+        engine.send_message("/ld/act", [action, inum(track)])
     elif op == "svc":
         what = str(cmd.get("what", ""))
         if isinstance(cmd.get("args"), list):

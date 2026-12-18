@@ -4,6 +4,16 @@ All notable changes to Looper OSS. Format: [Keep a Changelog](https://keepachang
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The single
 source of truth is the [`VERSION`](VERSION) file; `scripts/release.py` reads it.
 
+## [0.4.3] — 2026-12-18
+
+### Fixed
+
+- Prevent metallic artifacts caused by missing samples in recordings and overdubs
+  at variable speeds.
+- Ignore recording commands with missing or invalid track targets so they
+  cannot start a take on Track 1.
+- Make Auto Rec follow the track's current input and gain.
+
 ## [0.4.2] — 2026-11-21
 
 ### Fixed
@@ -593,5 +603,6 @@ First release. A working touchscreen loop station: record, overdub, undo, save.
   recipe, and it has never been built, installed or run on Windows.
 - VST inserts need the `VSTPlugin` extension; without it the slots are absent.
 
+[0.4.3]: https://github.com/benjamin-nimmerrichter/looper-oss/compare/v0.4.2...v0.4.3
 [0.2.0]: https://github.com/benjamin-nimmerrichter/looper-oss/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/benjamin-nimmerrichter/looper-oss/releases/tag/v0.1.0

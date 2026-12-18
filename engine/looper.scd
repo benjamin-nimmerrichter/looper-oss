@@ -295,18 +295,14 @@ if (~hasLink) {
 			seam = 0.5 - (0.5 * (pi * seam).cos);
 			rpos = Select.ar(K2A.ar(reverse), [pos, (contentLen - 1) - pos]);
 			rpos = rpos.clip(0, (contentLen - 1).max(1));
-			// Add contentLen before modulo so positive recordOffset never produces a
-			// negative C-remainder that clips to index 0.
-			wpos = (((rpos - recordOffset) + contentLen) % contentLen).clip(0, (contentLen - 1).max(1));
-			// BufWr truncates its index and float lands at 383998.9999 for the final
-			// sample, so the last frame was never written and kept the buffer's zero.
-			// Rounding the write index covers 0 .. contentLen-1 exactly.
-			wpos = (wpos + 0.5).floor;
+			// Round before applying the integer offset. Adding a full loop
+			// length to a fractional index can round it across a frame boundary.
+			wpos = (rpos.round(1) - recordOffset) % contentLen;
 
 			// ---- input FX (before the write head) ----
 			// index n + 1 is the internal test bus (the record path can be verified
 			// with a known signal instead of a microphone); the UI never offers it
-			raw     = Select.ar(K2A.ar(input),
+			raw     = Select.ar(input,
 				~inputChannels.value ++ [In.ar(testBus, 1)]) * gain;
 			gateEnv = Amplitude.kr(raw, 0.002, 0.05);
 			// 0.2 ms open (was 3 ms): the gate's job is to close on silence, not to
@@ -415,25 +411,32 @@ if (~hasLink) {
 		var sigR    = sig * env * active;
 		var prevPos = Delay1.ar(wpos);
 		var prevSig = Delay1.ar(sigR);
-		var first   = Impulse.ar(0);
-		var sameIdx = ((wpos - prevPos).abs < 0.5) * (1 - first);
+		var wasActive = Delay1.ar(active);
+		var fStep = (wpos - prevPos) % contentLen;
+		var bStep = (prevPos - wpos) % contentLen;
+		var forward = (fStep >= 2) * (fStep <= 4);
+		var backward = (bStep >= 2) * (bStep <= 4) * (1 - forward);
+		var step = (fStep * forward) + (bStep * backward);
+		var discard = BufFrames.kr(buf) - 1;
 		var existing = BufRd.ar(1, buf, wpos, 1, 1);
-		var mixed   = Select.ar(sameIdx, [(existing + sigR).clip2(0.999), existing]);
-		var outVal  = Select.ar(active, [existing, mixed]);
+		var write = active * (((wpos - prevPos).abs > 0.5) + (1 - wasActive)).clip(0, 1);
 
-		var fStep    = (wpos - prevPos + contentLen) % contentLen;
-		var bStep    = (prevPos - wpos + contentLen) % contentLen;
-		var isFwdGap = active * (1 - first) * (fStep >= 1.5) * (fStep <= 4.5);
-		var isBwdGap = active * (1 - first) * (bStep >= 1.5) * (bStep <= 4.5);
-		var hasGap   = (isFwdGap + isBwdGap).clip(0, 1);
-		var gapPos   = Select.ar(isBwdGap, [
-			(wpos - 1 + contentLen) % contentLen,
-			(wpos + 1) % contentLen
-		]);
-		var gapOld   = BufRd.ar(1, buf, gapPos, 1, 1);
-		var gapMix   = (gapOld + ((sigR + prevSig) * 0.5)).clip2(0.999);
-		BufWr.ar(Select.ar(hasGap, [gapOld, gapMix]), buf, gapPos);
-		BufWr.ar(outVal, buf, wpos);
+		// BufRd reads the entire block before BufWr writes it. Sending a
+		// duplicate or inactive write back to its original position can
+		// overwrite a sample just recorded earlier in the same block.
+		// Direct skipped writes to the reserved frame outside the loop.
+		3.do { |i|
+			var distance = i + 1;
+			var fill = active * wasActive * (step > distance);
+			var gapPos = (prevPos + (distance * (forward - backward))) % contentLen;
+			var old = BufRd.ar(1, buf, gapPos, 1, 1);
+			var blend = distance / step.max(1);
+			var interp = prevSig + ((sigR - prevSig) * blend);
+			BufWr.ar((old + interp).clip2(0.999), buf,
+				Select.ar(fill, [K2A.ar(discard), gapPos]));
+		};
+		BufWr.ar((existing + sigR).clip2(0.999), buf,
+			Select.ar(write, [K2A.ar(discard), wpos]));
 
 		FreeSelf.kr(A2K.kr(stopped) + TDelay.kr(freeNow, 0.02) + killNow);
 	}).add;
@@ -456,7 +459,7 @@ if (~hasLink) {
 		// the same source list the recorder uses, test bus included -- without it
 		// the detector could never hear what a take would have recorded, which is
 		// why Auto Rec was untestable as well as unreachable
-		var raw = Select.ar(K2A.ar(input),
+		var raw = Select.ar(input,
 			~inputChannels.value ++ [In.ar(testBus, 1)]) * gain;
 		var env = Amplitude.kr(raw, 0.002, 0.05);
 		var trig = Trig1.kr((env > thresh) * LagUD.kr(arm, 0.001, 0.001), 0.02);
@@ -663,7 +666,19 @@ if (~hasLink) {
 
 ~contentLenNow = { |t| ~trackFrames.value(t[\loopRatio]) };
 
-~pushTrack = { |t, key, v| t[key.asSymbol] = v; t[\synth].set(key.asSymbol, v) };
+~pushTrack = { |t, key, v|
+	var control = key.asSymbol;
+	t[control] = v;
+	t[\synth].set(control, v);
+	// Auto Rec follows input changes made after the detector was created.
+	if (t[\autoSynth].notNil) {
+		switch (control,
+			\input, { t[\autoSynth].set(\input, v) },
+			\gain, { t[\autoSynth].set(\gain, v) },
+			\autoThresh, { t[\autoSynth].set(\thresh, v) }
+		);
+	};
+};
 
 // which output bus a track writes into: 0 = A (main), 1 = B, 2 = C
 ~busGains = [1, 1, 1];
@@ -889,7 +904,7 @@ if (~hasLink) {
 	~makeBuffers = {
 		~tracks.do { |t|
 			t[\bufs].do { |b| b.free };
-			t[\bufs] = Array.fill(~maxLayers, { Buffer.alloc(s, ~maxFrames, 1) });
+			t[\bufs] = Array.fill(~maxLayers, { Buffer.alloc(s, ~maxFrames + 1, 1) });
 		};
 		s.sync;
 	};
@@ -1592,7 +1607,8 @@ if (~hasLink) {
 	};
 
 	~act = { |action, i|
-		var t = ~tracks[i.asInteger];
+		var t;
+		if (i.isKindOf(Integer) && { i >= 0 } && { i < ~tracks.size }) { t = ~tracks[i] };
 		switch (action.asString,
 			"press",  { if (t.notNil) { ~press.value(t) } },
 			"dub",    { if (t.notNil) { ~dub.value(t) } },
@@ -2247,16 +2263,18 @@ MIDIdef.cc(\ldCC, { |val, num, chan, src|
 	}, '/ldbeat');
 
 	OSCdef(\ldAuto, { |msg|
-		var i = (msg[3] ? 0).asInteger, t = ~tracks[i];   // invariant 1
-		if (t.notNil && t[\autoArm] == 1 && t[\recOn] == 0) {
-			t[\autoArm] = 0;
-			t[\synth].set(\autoArm, 0);
-			~pending = t;
-			if (~state[\quantizeStart] == 0) {
-				~pending = nil;
-				~startRec.value(t);
+		var i = msg[3], t;
+		if (~tracks.notNil && { i.isNumber } && { i >= 0 } && { i < ~tracks.size }) {
+			t = ~tracks[i.asInteger];
+			if ((t[\autoArm] == 1) && (t[\recOn] == 0)) {
+				~setTrack.value(i.asInteger, "autoArm", 0);
+				~pending = t;
+				if (~state[\quantizeStart] == 0) {
+					~pending = nil;
+					~startRec.value(t);
+				};
+				~bridge.sendMsg('/ldauto', i.asInteger);
 			};
-			~bridge.sendMsg('/ldauto', i);
 		};
 	}, '/ldauto');
 

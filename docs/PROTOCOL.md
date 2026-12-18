@@ -188,6 +188,9 @@ Client → bridge:
 {"op":"restart"}
 ```
 
+Track actions require `t` to be a zero-based integer in range. The bridge drops
+commands with a missing or invalid track.
+
 Bridge → client: the state message (`t:"s"`), plus `t` = `pos beat wrap m in
 master stats devices vst vstcatalog midimap midi auto saved loaded capturing
 exported cfg error ready hello`.

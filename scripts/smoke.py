@@ -360,6 +360,16 @@ async def run_tests(c: Client) -> None:
     st = await c.wait(lambda m: m.get("t") == "s" and abs(m["tracks"][0]["vol"] - 0.7) < 0.02, 6)
     check("parameter set reaches engine", st is not None)
 
+    # A missing or malformed target must never turn into Track 1.
+    await c.ws.send(json.dumps({"op": "act", "a": "press"}))
+    await c.ws.send(json.dumps({"op": "act", "a": "dub", "t": "invalid"}))
+    await c.act("press", 1)
+    st = await c.wait(lambda m: m.get("t") == "s" and m["tracks"][1]["state"] == 1, 6)
+    check("recording targets only the commanded track",
+          st is not None and all(t["state"] == 0 for i, t in enumerate(st["tracks"]) if i != 1))
+    await c.act("clear", 0)
+    await c.act("clear", 1)
+
     # The record source is per track, not per app: stereo sum, then one mono
     # entry per input channel, so a mic on L and a guitar on R can be two tracks
     # from one interface. The engine builds that list from audio.in.
@@ -1090,18 +1100,22 @@ async def run_tests(c: Client) -> None:
     await c.act("stop", L)
 
     # ---- #3: the parity gaps the matrix actually flagged -------------------
-    # Auto Rec: the detector synth has existed all along with an `arm` argument
-    # that nothing ever set, so the feature looked implemented and was not.
+    # Auto Rec must use the current input and gain after the detector boots.
     await c.act("clear", L)
     await asyncio.sleep(0.5)
     await c.set(f"t{L}.input", testin)
+    await c.set(f"t{L}.gain", 0)
     await c.set(f"t{L}.gateOn", 0)
+    await asyncio.sleep(0.25)          # let the detector envelope release
     await c.set(f"t{L}.autoArm", 1)
-    await asyncio.sleep(0.4)
     await c.svc("testTone", [660, 0.3, 30])
+    early = await c.wait(lambda m: m.get("t") == "auto" and m["i"] == L, 1)
+    await c.set(f"t{L}.gain", 1)
+    fired = await c.wait(lambda m: m.get("t") == "auto" and m["i"] == L, 5)
     autostart = await c.wait(lambda m: m.get("t") == "s" and m["tracks"][L]["state"] == 1, 12)
-    check("auto rec starts a take on the first note", autostart is not None,
-          f"state={autostart['tracks'][L]['state'] if autostart else '?'}")
+    check("auto rec follows the track input and gain",
+          early is None and fired is not None and autostart is not None,
+          f"early={early is not None} fired={fired is not None} recording={autostart is not None}")
     await asyncio.sleep(1.4)
     await c.act("dub", L)
     await asyncio.sleep(1.0)
@@ -1141,35 +1155,29 @@ async def run_tests(c: Client) -> None:
     await c.set(f"t{L}.gateThr", 0.02)
     await c.set(f"t{L}.gateOn", 0)
     await c.set(f"t{L}.input", testin)
-    # start the take on the bar line, or its content sits somewhere in the middle
-    # of the buffer and `probe` (which reads the first 48000 frames) cannot see it
-    await c.set("g.quantizeStart", 1)
-    await asyncio.sleep(0.3)
+    # Record across a full loop so the probe's first 48000 frames contain
+    # audio regardless of the playhead position when the manual take starts.
+    await c.set("g.quantizeStart", 0)
+    await c.set("g.bars", 1)
+    await c.set("g.autoClose", 0)
     await c.svc("testTone", [300, 0.3, 60])
     await c.act("dub", L)
     await c.wait(lambda m: m.get("t") == "s" and m["tracks"][L]["state"] == 1, 12)
-    await asyncio.sleep(1.6)
+    await asyncio.sleep(4.0)
     await c.act("dub", L)
-    await asyncio.sleep(1.2)
-    # the source has to actually hold something, or the copy proves nothing
+    await asyncio.sleep(0.5)
     src_probe = await probe_l()
-    if not src_probe or src_probe["peaks"][0] < 0.02:
-        await c.svc("testTone", [300, 0.3, 60])
-        await c.act("dub", L)
-        await asyncio.sleep(1.8)
-        await c.act("dub", L)
-        await asyncio.sleep(1.2)
-        src_probe = await probe_l()
-    await c.set("g.quantizeStart", 0)
+    await c.set("g.bars", oneshot_bars)
+    await c.set("g.autoClose", 1)
     await c.svc("copyTrack", [L, 3])
     cp = await c.wait(lambda m: m.get("t") == "copied", 12)
-    p3 = await probe_l() if False else None
     await c.svc("probe", [3])
     p3 = await c.wait(lambda m: m.get("t") == "probe" and m["track"] == 3, 10)
     src_layers = (await probe_l() or {}).get("layers", 0)
     check("track copy duplicates the layers",
           cp is not None and p3 is not None and p3["layers"] == src_layers
-          and p3["peaks"][0] > 0.05,
+          and src_probe is not None and src_probe["peaks"][0] > 0.05
+          and abs(p3["peaks"][0] - src_probe["peaks"][0]) < 0.001,
           f"copied={cp} layers={(p3 or {}).get('layers')} "
           f"peak={round((p3 or {}).get('peaks', [0])[0], 3)}")
 
